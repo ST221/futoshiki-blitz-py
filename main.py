@@ -1,0 +1,176 @@
+"""Futoshiki solver: bitmask domains, queue-driven propagation, hidden singles, MRV search.
+
+Reads every /input/<id>.in and writes /output/<id>.out (MAKEFUN_INPUT_DIR and
+MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
+and prints the grids.
+"""
+import os
+import sys
+
+_GEOM = {}
+
+
+def geometry(n):
+    g = _GEOM.get(n)
+    if g is None:
+        nn = n * n
+        rows = [list(range(r * n, r * n + n)) for r in range(n)]
+        cols = [list(range(c, nn, n)) for c in range(n)]
+        peers = []
+        for i in range(nn):
+            r, c = divmod(i, n)
+            peers.append([j for j in rows[r] if j != i] + [j for j in cols[c] if j != i])
+        g = _GEOM[n] = (rows + cols, peers)
+    return g
+
+
+def solve(n, givens, pairs, limit=1):
+    """givens: list of nn ints (0 = empty); pairs: list of (a, b) cell ids with a < b.
+    Returns list of solutions (each a list of values), at most `limit`."""
+    nn = n * n
+    full = (1 << n) - 1
+    units, peers = geometry(n)
+    up = [[] for _ in range(nn)]    # cells that must be greater than i
+    down = [[] for _ in range(nn)]  # cells that must be smaller than i
+    for a, b in pairs:
+        up[a].append(b)
+        down[b].append(a)
+    dom = [full] * nn
+    queue = []
+    for i, v in enumerate(givens):
+        if v:
+            dom[i] = 1 << (v - 1)
+            queue.append(i)
+    for a, b in pairs:
+        queue.append(a)
+        queue.append(b)
+
+    def propagate(dom, queue):
+        while True:
+            while queue:
+                i = queue.pop()
+                d = dom[i]
+                if d & (d - 1) == 0:
+                    nb = ~d
+                    for j in peers[i]:
+                        e = dom[j]
+                        if e & d:
+                            e &= nb
+                            if not e:
+                                return False
+                            dom[j] = e
+                            queue.append(j)
+                lo = d & -d
+                if up[i]:
+                    keep = ~((lo << 1) - 1)
+                    for j in up[i]:
+                        e = dom[j]
+                        f = e & keep
+                        if f != e:
+                            if not f:
+                                return False
+                            dom[j] = f
+                            queue.append(j)
+                if down[i]:
+                    keep = (1 << (d.bit_length() - 1)) - 1
+                    for j in down[i]:
+                        e = dom[j]
+                        f = e & keep
+                        if f != e:
+                            if not f:
+                                return False
+                            dom[j] = f
+                            queue.append(j)
+            # hidden singles over rows and columns
+            for unit in units:
+                once = 0
+                twice = 0
+                for c in unit:
+                    d = dom[c]
+                    twice |= once & d
+                    once |= d
+                if once != full:
+                    return False
+                u = once & ~twice
+                if u:
+                    for c in unit:
+                        d = dom[c]
+                        x = d & u
+                        if x and d != x:
+                            if x & (x - 1):
+                                return False
+                            dom[c] = x
+                            queue.append(c)
+            if not queue:
+                return True
+
+    sols = []
+    # Branching weight: starts at the cell's inequality degree and grows each time
+    # a value tried on the cell fails at once (domain size / weight, smallest first).
+    wt = [1 + len(up[i]) + len(down[i]) for i in range(nn)]
+
+    def search(dom):
+        best = -1
+        bc = 1e9
+        for i in range(nn):
+            d = dom[i]
+            if d & (d - 1):
+                k = d.bit_count() / wt[i]
+                if k < bc:
+                    bc = k
+                    best = i
+        if best < 0:
+            sols.append([d.bit_length() for d in dom])
+            return len(sols) >= limit
+        d = dom[best]
+        while d:
+            b = d & -d
+            d ^= b
+            nd = dom[:]
+            nd[best] = b
+            if propagate(nd, [best]):
+                if search(nd):
+                    return True
+            else:
+                wt[best] += 1
+        return False
+
+    if propagate(dom, queue):
+        search(dom)
+    return sols
+
+
+def run(text):
+    it = map(int, text.split())
+    t = next(it)
+    out = []
+    for _ in range(t):
+        n = next(it)
+        k = next(it)
+        givens = [next(it) for _ in range(n * n)]
+        pairs = []
+        for _ in range(k):
+            r1 = next(it); c1 = next(it); r2 = next(it); c2 = next(it)
+            pairs.append((r1 * n + c1, r2 * n + c2))
+        sol = solve(n, givens, pairs)[0]
+        for r in range(0, n * n, n):
+            out.append(" ".join(map(str, sol[r:r + n])))
+    return "\n".join(out) + "\n"
+
+
+def main():
+    ind = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
+    outd = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    if os.path.isdir(ind):
+        for name in sorted(os.listdir(ind)):
+            if name.endswith(".in"):
+                with open(os.path.join(ind, name), "rb") as f:
+                    res = run(f.read().decode("utf-8-sig"))
+                with open(os.path.join(outd, name[:-3] + ".out"), "w") as f:
+                    f.write(res)
+    else:
+        sys.stdout.write(run(sys.stdin.read()))
+
+
+if __name__ == "__main__":
+    main()

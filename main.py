@@ -1,4 +1,6 @@
-"""Futoshiki solver: bitmask domains, queue-driven propagation, hidden singles, MRV search.
+"""Futoshiki solver: bitmask domains, queue-driven propagation, hidden singles and
+naked pairs, weighted MRV search that branches on a row/column value with two
+places left when every open cell has three or more candidates.
 
 Reads every /input/<id>.in and writes /output/<id>.out (MAKEFUN_INPUT_DIR and
 MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
@@ -62,11 +64,18 @@ def solve(n, givens, pairs, limit=1):
                     for j in peers[i]:
                         e = dom[j]
                         if e & d:
-                            e &= nb
-                            if not e:
+                            f = e & nb
+                            if not f:
                                 return False
-                            dom[j] = e
-                            queue.append(j)
+                            dom[j] = f
+                            # Re-queue j only if it became a single or lost a
+                            # bound one of its inequalities reads; otherwise
+                            # only its row and column need a hidden-single scan.
+                            if (f & (f - 1) == 0 or (d == e & -e and up[j])
+                                    or (f < d and down[j])):
+                                queue.append(j)
+                            else:
+                                dirty |= ubit[j]
                 lo = d & -d
                 if up[i]:
                     keep = ~((lo << 1) - 1)
@@ -77,7 +86,10 @@ def solve(n, givens, pairs, limit=1):
                             if not f:
                                 return False
                             dom[j] = f
-                            queue.append(j)
+                            if f & (f - 1) == 0 or up[j]:
+                                queue.append(j)
+                            else:
+                                dirty |= ubit[j]
                 if down[i]:
                     keep = (1 << (d.bit_length() - 1)) - 1
                     for j in down[i]:
@@ -87,7 +99,10 @@ def solve(n, givens, pairs, limit=1):
                             if not f:
                                 return False
                             dom[j] = f
-                            queue.append(j)
+                            if f & (f - 1) == 0 or down[j]:
+                                queue.append(j)
+                            else:
+                                dirty |= ubit[j]
             # hidden singles over rows and columns
             if not dirty:
                 return True
@@ -163,6 +178,27 @@ def solve(n, givens, pairs, limit=1):
             sols.append([d.bit_length() for d in dom])
             return len(sols) >= limit
         d = dom[best]
+        if d.bit_count() > 2:
+            # A row or column value with only two places left: branch on those
+            # two places instead (two branches instead of three or more).
+            for unit in units:
+                once = twice = thrice = 0
+                for c in unit:
+                    e = dom[c]
+                    thrice |= twice & e
+                    twice |= once & e
+                    once |= e
+                x = twice & ~thrice
+                if x:
+                    v = x & -x
+                    for c in unit:
+                        if dom[c] & v:
+                            nd = dom[:]
+                            nd[c] = v
+                            if propagate(nd, [c]):
+                                if search(nd):
+                                    return True
+                    return False
         while d:
             b = d & -d
             d ^= b

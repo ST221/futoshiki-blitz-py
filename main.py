@@ -115,6 +115,32 @@ def solve(n, givens, pairs, limit=1):
                                 return False
                             dom[c] = x
                             queue.append(c)
+            if queue:
+                continue
+            # naked pairs: two cells of a changed unit left with the same two
+            # values take those values from the rest of the unit
+            for ui in range(nu):
+                if not dd >> ui & 1:
+                    continue
+                unit = units[ui]
+                seen = {}
+                for c in unit:
+                    d = dom[c]
+                    x = d & (d - 1)
+                    if x and not x & (x - 1):
+                        o = seen.get(d)
+                        if o is None:
+                            seen[d] = c
+                        else:
+                            nb = ~d
+                            for e in unit:
+                                f = dom[e]
+                                if f & d and e != c and e != o:
+                                    f &= nb
+                                    if not f:
+                                        return False
+                                    dom[e] = f
+                                    queue.append(e)
             if not queue:
                 return True
 

@@ -20,7 +20,9 @@ def geometry(n):
         for i in range(nn):
             r, c = divmod(i, n)
             peers.append([j for j in rows[r] if j != i] + [j for j in cols[c] if j != i])
-        g = _GEOM[n] = (rows + cols, peers)
+        # ubit[i]: bit of i's row (0..n-1) and of its column (n..2n-1) in the unit list
+        ubit = [(1 << (i // n)) | (1 << (n + i % n)) for i in range(nn)]
+        g = _GEOM[n] = (rows + cols, peers, ubit)
     return g
 
 
@@ -29,7 +31,8 @@ def solve(n, givens, pairs, limit=1):
     Returns list of solutions (each a list of values), at most `limit`."""
     nn = n * n
     full = (1 << n) - 1
-    units, peers = geometry(n)
+    units, peers, ubit = geometry(n)
+    nu = 2 * n
     up = [[] for _ in range(nn)]    # cells that must be greater than i
     down = [[] for _ in range(nn)]  # cells that must be smaller than i
     for a, b in pairs:
@@ -46,9 +49,13 @@ def solve(n, givens, pairs, limit=1):
         queue.append(b)
 
     def propagate(dom, queue):
+        # Units (rows/columns) holding a cell that changed since their last
+        # hidden-single scan; the others are known to be stable.
+        dirty = 0
         while True:
             while queue:
                 i = queue.pop()
+                dirty |= ubit[i]
                 d = dom[i]
                 if d & (d - 1) == 0:
                     nb = ~d
@@ -82,7 +89,14 @@ def solve(n, givens, pairs, limit=1):
                             dom[j] = f
                             queue.append(j)
             # hidden singles over rows and columns
-            for unit in units:
+            if not dirty:
+                return True
+            dd = dirty
+            dirty = 0
+            for ui in range(nu):
+                if not dd >> ui & 1:
+                    continue
+                unit = units[ui]
                 once = 0
                 twice = 0
                 for c in unit:

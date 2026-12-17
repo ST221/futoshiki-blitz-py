@@ -1,7 +1,7 @@
 """Futoshiki solver: bitmask domains, start bounds from the transitive inequality
 order within each row and column, queue-driven propagation, hidden singles and
-naked pairs, weighted MRV search (weights grow on failures and wipe-outs, last
-conflict first) that branches on a row/column value with two places left when
+naked pairs, weighted MRV search (weights grow on failures and wipe-outs, the
+bump growing 1% per conflict so recent ones count more; last conflict first) that branches on a row/column value with two places left when
 every open cell has three or more candidates (the heaviest such pair, fewer
 candidates first; a place that fails at once gains weight).
 
@@ -119,7 +119,8 @@ def solve(n, givens, pairs, limit=1):
                         if e & d:
                             f = e & nb
                             if not f:
-                                wt[j] += 1
+                                wt[j] += inc[0]
+                                inc[0] *= 1.01
                                 return False
                             dom[j] = f
                             # Re-queue j only if it became a single or lost a
@@ -138,7 +139,8 @@ def solve(n, givens, pairs, limit=1):
                         f = e & keep
                         if f != e:
                             if not f:
-                                wt[j] += 1
+                                wt[j] += inc[0]
+                                inc[0] *= 1.01
                                 return False
                             dom[j] = f
                             if f & (f - 1) == 0 or up[j]:
@@ -152,7 +154,8 @@ def solve(n, givens, pairs, limit=1):
                         f = e & keep
                         if f != e:
                             if not f:
-                                wt[j] += 1
+                                wt[j] += inc[0]
+                                inc[0] *= 1.01
                                 return False
                             dom[j] = f
                             if f & (f - 1) == 0 or down[j]:
@@ -209,7 +212,8 @@ def solve(n, givens, pairs, limit=1):
                                 if f & d and e != c and e != o:
                                     f &= nb
                                     if not f:
-                                        wt[e] += 1
+                                        wt[e] += inc[0]
+                                        inc[0] *= 1.01
                                         return False
                                     dom[e] = f
                                     queue.append(e)
@@ -219,13 +223,20 @@ def solve(n, givens, pairs, limit=1):
     sols = []
     # Branching weight: starts at the cell's inequality degree and grows each time
     # a value tried on the cell fails at once, or the cell's own domain is the one
-    # propagation wipes out (domain size / weight, smallest first).
-    wt = [1 + len(up[i]) + len(down[i]) for i in range(nn)]
+    # propagation wipes out (domain size / weight, smallest first). The bump
+    # grows 1% per conflict, so recent conflicts count more (an aging scheme);
+    # weights are scaled down together before the floats get large.
+    wt = [1.0 + len(up[i]) + len(down[i]) for i in range(nn)]
+    inc = [1.0]
     # Last conflict: the cell whose every value failed is branched on first again
     # after backtracking, while it is still open.
     lc = [-1]
 
     def search(dom):
+        if inc[0] > 1e100:
+            for i in range(nn):
+                wt[i] *= 1e-100
+            inc[0] *= 1e-100
         best = lc[0]
         if best < 0 or not dom[best] & (dom[best] - 1):
             best = -1
@@ -283,7 +294,8 @@ def solve(n, givens, pairs, limit=1):
                         if search(nd):
                             return True
                     else:
-                        wt[c] += 1
+                        wt[c] += inc[0]
+                        inc[0] *= 1.01
                 return False
         while d:
             b = d & -d
@@ -294,7 +306,8 @@ def solve(n, givens, pairs, limit=1):
                 if search(nd):
                     return True
             else:
-                wt[best] += 1
+                wt[best] += inc[0]
+                inc[0] *= 1.01
         lc[0] = best
         return False
 

@@ -1,7 +1,8 @@
 """Futoshiki solver: bitmask domains, start bounds from the transitive inequality
 order within each row and column, queue-driven propagation, hidden singles and
-naked pairs, weighted MRV search that branches on a row/column value with two
-places left when every open cell has three or more candidates.
+naked pairs, weighted MRV search (weights grow on failures and wipe-outs, last
+conflict first) that branches on a row/column value with two places left when
+every open cell has three or more candidates.
 
 Reads every /input/<id>.in and writes /output/<id>.out (MAKEFUN_INPUT_DIR and
 MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
@@ -117,6 +118,7 @@ def solve(n, givens, pairs, limit=1):
                         if e & d:
                             f = e & nb
                             if not f:
+                                wt[j] += 1
                                 return False
                             dom[j] = f
                             # Re-queue j only if it became a single or lost a
@@ -135,6 +137,7 @@ def solve(n, givens, pairs, limit=1):
                         f = e & keep
                         if f != e:
                             if not f:
+                                wt[j] += 1
                                 return False
                             dom[j] = f
                             if f & (f - 1) == 0 or up[j]:
@@ -148,6 +151,7 @@ def solve(n, givens, pairs, limit=1):
                         f = e & keep
                         if f != e:
                             if not f:
+                                wt[j] += 1
                                 return False
                             dom[j] = f
                             if f & (f - 1) == 0 or down[j]:
@@ -204,6 +208,7 @@ def solve(n, givens, pairs, limit=1):
                                 if f & d and e != c and e != o:
                                     f &= nb
                                     if not f:
+                                        wt[e] += 1
                                         return False
                                     dom[e] = f
                                     queue.append(e)
@@ -212,19 +217,25 @@ def solve(n, givens, pairs, limit=1):
 
     sols = []
     # Branching weight: starts at the cell's inequality degree and grows each time
-    # a value tried on the cell fails at once (domain size / weight, smallest first).
+    # a value tried on the cell fails at once, or the cell's own domain is the one
+    # propagation wipes out (domain size / weight, smallest first).
     wt = [1 + len(up[i]) + len(down[i]) for i in range(nn)]
+    # Last conflict: the cell whose every value failed is branched on first again
+    # after backtracking, while it is still open.
+    lc = [-1]
 
     def search(dom):
-        best = -1
-        bc = 1e9
-        for i in range(nn):
-            d = dom[i]
-            if d & (d - 1):
-                k = d.bit_count() / wt[i]
-                if k < bc:
-                    bc = k
-                    best = i
+        best = lc[0]
+        if best < 0 or not dom[best] & (dom[best] - 1):
+            best = -1
+            bc = 1e9
+            for i in range(nn):
+                d = dom[i]
+                if d & (d - 1):
+                    k = d.bit_count() / wt[i]
+                    if k < bc:
+                        bc = k
+                        best = i
         if best < 0:
             sols.append([d.bit_length() for d in dom])
             return len(sols) >= limit
@@ -260,6 +271,7 @@ def solve(n, givens, pairs, limit=1):
                     return True
             else:
                 wt[best] += 1
+        lc[0] = best
         return False
 
     if propagate(dom, queue):

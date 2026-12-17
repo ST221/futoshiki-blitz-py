@@ -1,4 +1,5 @@
-"""Futoshiki solver: bitmask domains, queue-driven propagation, hidden singles and
+"""Futoshiki solver: bitmask domains, start bounds from the transitive inequality
+order within each row and column, queue-driven propagation, hidden singles and
 naked pairs, weighted MRV search that branches on a row/column value with two
 places left when every open cell has three or more candidates.
 
@@ -28,6 +29,20 @@ def geometry(n):
     return g
 
 
+_MASK = {}
+
+
+def geomask(n):
+    """Per cell: bit mask of its whole row and of its whole column."""
+    m = _MASK.get(n)
+    if m is None:
+        nn = n * n
+        rbits = [((1 << n) - 1) << (r * n) for r in range(n)]
+        cbits = [sum(1 << (r * n + c) for r in range(n)) for c in range(n)]
+        m = _MASK[n] = ([rbits[i // n] for i in range(nn)], [cbits[i % n] for i in range(nn)])
+    return m
+
+
 def solve(n, givens, pairs, limit=1):
     """givens: list of nn ints (0 = empty); pairs: list of (a, b) cell ids with a < b.
     Returns list of solutions (each a list of values), at most `limit`."""
@@ -41,9 +56,45 @@ def solve(n, givens, pairs, limit=1):
         up[a].append(b)
         down[b].append(a)
     dom = [full] * nn
+    if pairs:
+        # Transitive closure of "greater than". The row-mates (or column-mates)
+        # known greater than a cell hold distinct values, so k of them cap the
+        # cell at n - k; k smaller ones lift it to at least k + 1.
+        gt = {}
+        lt = {}
+
+        def above(i):
+            h = gt.get(i)
+            if h is None:
+                h = 0
+                for j in up[i]:
+                    h |= (1 << j) | above(j)
+                gt[i] = h
+            return h
+
+        def below(i):
+            h = lt.get(i)
+            if h is None:
+                h = 0
+                for j in down[i]:
+                    h |= (1 << j) | below(j)
+                lt[i] = h
+            return h
+
+        rmask, cmask = geomask(n)
+        for a, b in pairs:
+            for i in (a, b):
+                g = above(i)
+                s = below(i)
+                r = rmask[i]
+                c = cmask[i]
+                kg = max((g & r).bit_count(), (g & c).bit_count())
+                kl = max((s & r).bit_count(), (s & c).bit_count())
+                dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
     queue = []
     for i, v in enumerate(givens):
         if v:
+            # a given always fits the bounds above in a solvable puzzle
             dom[i] = 1 << (v - 1)
             queue.append(i)
     for a, b in pairs:

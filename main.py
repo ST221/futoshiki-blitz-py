@@ -2,7 +2,8 @@
 order within each row and column, queue-driven propagation, hidden singles and
 naked pairs, weighted MRV search (weights grow on failures and wipe-outs, last
 conflict first) that branches on a row/column value with two places left when
-every open cell has three or more candidates.
+every open cell has three or more candidates (the heaviest such pair, fewer
+candidates first; a place that fails at once gains weight).
 
 Reads every /input/<id>.in and writes /output/<id>.out (MAKEFUN_INPUT_DIR and
 MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
@@ -242,7 +243,11 @@ def solve(n, givens, pairs, limit=1):
         d = dom[best]
         if d.bit_count() > 2:
             # A row or column value with only two places left: branch on those
-            # two places instead (two branches instead of three or more).
+            # two places instead (two branches instead of three or more). Of all
+            # such values take the one whose two places weigh most together, and
+            # try the place with fewer candidates first.
+            pick = None
+            top = -1
             for unit in units:
                 once = twice = thrice = 0
                 for c in unit:
@@ -251,16 +256,35 @@ def solve(n, givens, pairs, limit=1):
                     twice |= once & e
                     once |= e
                 x = twice & ~thrice
-                if x:
+                while x:
                     v = x & -x
+                    x ^= v
+                    a = -1
                     for c in unit:
                         if dom[c] & v:
-                            nd = dom[:]
-                            nd[c] = v
-                            if propagate(nd, [c]):
-                                if search(nd):
-                                    return True
-                    return False
+                            if a < 0:
+                                a = c
+                            else:
+                                b = c
+                                break
+                    w = wt[a] + wt[b]
+                    if w > top:
+                        top = w
+                        if dom[a].bit_count() <= dom[b].bit_count():
+                            pick = (a, b, v)
+                        else:
+                            pick = (b, a, v)
+            if pick is not None:
+                a, b, v = pick
+                for c in (a, b):
+                    nd = dom[:]
+                    nd[c] = v
+                    if propagate(nd, [c]):
+                        if search(nd):
+                            return True
+                    else:
+                        wt[c] += 1
+                return False
         while d:
             b = d & -d
             d ^= b

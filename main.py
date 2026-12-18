@@ -6,7 +6,8 @@ two-valued), weighted MRV search (weights grow on failures, wipe-outs and hidden
 conflicts, the
 bump growing 1% per conflict so recent ones count more; last conflict first) that branches on a row/column value with two places left when
 every open cell has three or more candidates (the heaviest such pair, fewer
-candidates first; a place that fails at once gains weight).
+candidates first; a place that fails at once gains weight; such values are found
+by the same counter sums, with a fixed cell counting 3).
 
 Reads every /input/<id>.in and writes /output/<id>.out (MAKEFUN_INPUT_DIR and
 MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
@@ -75,8 +76,14 @@ def solve(n, givens, pairs, limit=1):
             sp[1 << v] = 2 << 6 * v
         # bit 5 of each counter after adding 30 (31): the count is at least 2 (1)
         k32 = sum(32 << (6 * v) for v in range(n))
-        hs = _SP[n] = (sp.__getitem__, k32, k32 // 32 * 30, k32 // 32 * 31, {}, [itemgetter(*u) for u in units])
-    spg, k32, k30, k31, cvt, getu = hs
+        # search table: a fixed cell counts 3, so a counter of exactly 2 is a
+        # value with two open places (peers of fixed cells are cleared there)
+        sq = sp[:]
+        for v in range(n):
+            sq[1 << v] = 3 << 6 * v
+        hs = _SP[n] = (sp.__getitem__, k32, k32 // 32 * 30, k32 // 32 * 31, {}, [itemgetter(*u) for u in units],
+                       sq.__getitem__, k32 // 32 * 2)
+    spg, k32, k30, k31, cvt, getu, sqg, k2 = hs
     # the two-value masks of size n
     two = _TWO.get(n)
     if two is None:
@@ -315,14 +322,14 @@ def solve(n, givens, pairs, limit=1):
             # try the place with fewer candidates first.
             pick = None
             top = -1
-            for unit in units:
-                once = twice = thrice = 0
-                for c in unit:
-                    e = dom[c]
-                    thrice |= twice & e
-                    twice |= once & e
-                    once |= e
-                x = twice & ~thrice
+            for ui in range(nu):
+                low = ((sum(map(sqg, getu[ui](dom))) ^ k2) + k31) & k32 ^ k32
+                if not low:
+                    continue
+                x = cvt.get(low)
+                if x is None:
+                    x = cvt[low] = sum(1 << v for v in range(n) if low >> (6 * v + 5) & 1)
+                unit = units[ui]
                 while x:
                     v = x & -x
                     x ^= v

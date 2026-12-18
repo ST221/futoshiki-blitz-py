@@ -97,11 +97,15 @@ def solve(n, givens, pairs, limit=1):
     two = _TWO.get(n)
     if two is None:
         two = _TWO[n] = frozenset((1 << x) | (1 << y) for x in range(n) for y in range(x))
-    up = [[] for _ in range(nn)]    # cells that must be greater than i
-    down = [[] for _ in range(nn)]  # cells that must be smaller than i
+    up = [()] * nn    # cells that must be greater than i
+    down = [()] * nn  # cells that must be smaller than i
+    # Branching weight starts at 1 + the cell's inequality degree (see below).
+    wt = [1.0] * nn
     for a, b in pairs:
-        up[a].append(b)
-        down[b].append(a)
+        up[a] += (b,)
+        down[b] += (a,)
+        wt[a] += 1.0
+        wt[b] += 1.0
     dom = [full] * nn
     if pairs:
         # Transitive closure of "greater than". The row-mates (or column-mates)
@@ -129,15 +133,14 @@ def solve(n, givens, pairs, limit=1):
             return h
 
         rmask, cmask = geomask(n)
-        for a, b in pairs:
-            for i in (a, b):
-                g = above(i)
-                s = below(i)
-                r = rmask[i]
-                c = cmask[i]
-                kg = max((g & r).bit_count(), (g & c).bit_count())
-                kl = max((s & r).bit_count(), (s & c).bit_count())
-                dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
+        for i in {c for p in pairs for c in p}:
+            g = above(i)
+            s = below(i)
+            r = rmask[i]
+            c = cmask[i]
+            kg = max((g & r).bit_count(), (g & c).bit_count())
+            kl = max((s & r).bit_count(), (s & c).bit_count())
+            dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
     queue = []
     for i, v in enumerate(givens):
         if v:
@@ -300,7 +303,6 @@ def solve(n, givens, pairs, limit=1):
     # propagation wipes out (domain size / weight, smallest first). The bump
     # grows 1% per conflict, so recent conflicts count more (an aging scheme);
     # weights are scaled down together before the floats get large.
-    wt = [1.0 + len(up[i]) + len(down[i]) for i in range(nn)]
     inc = [1.0]
     # Last conflict: the cell whose every value failed is branched on first again
     # after backtracking, while it is still open.
@@ -391,17 +393,20 @@ def solve(n, givens, pairs, limit=1):
 
 
 def run(text):
-    it = map(int, text.split())
-    t = next(it)
+    w = list(map(int, text.split()))
     out = []
-    for _ in range(t):
-        n = next(it)
-        k = next(it)
-        givens = [next(it) for _ in range(n * n)]
-        pairs = []
-        for _ in range(k):
-            r1 = next(it); c1 = next(it); r2 = next(it); c2 = next(it)
-            pairs.append((r1 * n + c1, r2 * n + c2))
+    p = 1
+    for _ in range(w[0]):
+        n = w[p]
+        k = w[p + 1]
+        p += 2
+        givens = w[p:p + n * n]
+        p += n * n
+        q = p + 4 * k
+        # each inequality is r1 c1 r2 c2; read all four columns by strided slices
+        pairs = [(r1 * n + c1, r2 * n + c2)
+                 for r1, c1, r2, c2 in zip(w[p:q:4], w[p + 1:q:4], w[p + 2:q:4], w[p + 3:q:4])]
+        p = q
         sol = solve(n, givens, pairs)[0]
         for r in range(0, n * n, n):
             out.append(" ".join(map(str, sol[r:r + n])))

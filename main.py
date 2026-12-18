@@ -2,7 +2,7 @@
 order within each row and column, queue-driven propagation, hidden singles (a
 row/column is scanned only when a table sum of per-value counters shows a value
 with zero or one place) and naked pairs (looked for only in rows/columns where a cell newly became
-two-valued), weighted MRV search (weights grow on failures, wipe-outs and hidden-single
+two-valued, and only when a counter sum shows two equal two-value cells), weighted MRV search (weights grow on failures, wipe-outs and hidden-single
 conflicts, the
 bump growing 1% per conflict so recent ones count more; last conflict first) that branches on a row/column value with two places left when
 every open cell has three or more candidates (the heaviest such pair, fewer
@@ -81,9 +81,18 @@ def solve(n, givens, pairs, limit=1):
         sq = sp[:]
         for v in range(n):
             sq[1 << v] = 3 << 6 * v
+        # pair table: a 4-bit counter per two-value mask; a unit can hold a
+        # naked pair only when some counter reaches 2 (8 + 6 cannot carry)
+        tp = [0] * (1 << n)
+        q = 0
+        for x in range(n):
+            for y in range(x):
+                tp[(1 << x) | (1 << y)] = 1 << 4 * q
+                q += 1
         hs = _SP[n] = (sp.__getitem__, k32, k32 // 32 * 30, k32 // 32 * 31, {}, [itemgetter(*u) for u in units],
-                       sq.__getitem__, k32 // 32 * 2)
-    spg, k32, k30, k31, cvt, getu, sqg, k2 = hs
+                       sq.__getitem__, k32 // 32 * 2, tp.__getitem__,
+                       sum(6 << 4 * r for r in range(q)), sum(8 << 4 * r for r in range(q)))
+    spg, k32, k30, k31, cvt, getu, sqg, k2, tpg, k6p, k8p = hs
     # the two-value masks of size n
     two = _TWO.get(n)
     if two is None:
@@ -255,10 +264,9 @@ def solve(n, givens, pairs, limit=1):
             for ui in range(nu):
                 if not dd >> ui & 1:
                     continue
-                unit = units[ui]
-                tw = [dom[c] for c in unit if dom[c] in two]
-                if len(tw) < 2 or len(tw) == len(set(tw)):
+                if not (sum(map(tpg, getu[ui](dom))) + k6p) & k8p:
                     continue
+                unit = units[ui]
                 seen = {}
                 for c in unit:
                     d = dom[c]

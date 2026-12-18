@@ -16,7 +16,6 @@ and prints the grids.
 """
 import os
 import sys
-from _operator import itemgetter
 
 _GEOM = {}
 
@@ -90,7 +89,9 @@ def solve(n, givens, pairs, limit=1):
             for y in range(x):
                 tp[(1 << x) | (1 << y)] = 1 << 4 * q
                 q += 1
-        hs = _SP[n] = (sp.__getitem__, k32, k32 // 32 * 30, k32 // 32 * 31, {}, [itemgetter(*u) for u in units],
+        hs = _SP[n] = (sp.__getitem__, k32, k32 // 32 * 30, k32 // 32 * 31, {},
+                       # a unit's cells as a slice of the domain list (rows, then columns)
+                       [slice(r * n, r * n + n) for r in range(n)] + [slice(c, n * n, n) for c in range(n)],
                        sq.__getitem__, k32 // 32 * 2, tp.__getitem__,
                        sum(6 << 4 * r for r in range(q)), sum(8 << 4 * r for r in range(q)))
     spg, k32, k30, k31, cvt, getu, sqg, k2, tpg, k6p, k8p = hs
@@ -134,7 +135,8 @@ def solve(n, givens, pairs, limit=1):
             return h
 
         rmask, cmask = geomask(n)
-        for i in {c for p in pairs for c in p}:
+        ineq = {c for p in pairs for c in p}
+        for i in ineq:
             g = above(i)
             s = below(i)
             r = rmask[i]
@@ -167,9 +169,9 @@ def solve(n, givens, pairs, limit=1):
                 dom[i] = d
                 if not d & (d - 1):
                     queue.append(i)
-    for a, b in pairs:
-        queue.append(a)
-        queue.append(b)
+    if pairs:
+        # every inequality cell once (not once per inequality it is in)
+        queue += ineq
 
     def propagate(dom, queue, pd=0, dirty=0):
         # Units (rows/columns) holding a cell that changed since their last
@@ -245,10 +247,11 @@ def solve(n, givens, pairs, limit=1):
                 return True
             dd = dirty
             dirty = 0
-            for ui in range(nu):
-                if not dd >> ui & 1:
-                    continue
-                t = sum(map(spg, getu[ui](dom)))
+            while dd:
+                ui = dd & -dd
+                dd ^= ui
+                ui = ui.bit_length() - 1
+                t = sum(map(spg, dom[getu[ui]]))
                 low = (t + k30) & k32 ^ k32
                 if not low:
                     continue
@@ -286,10 +289,11 @@ def solve(n, givens, pairs, limit=1):
                 return True
             dd = pd
             pd = 0
-            for ui in range(nu):
-                if not dd >> ui & 1:
-                    continue
-                if not (sum(map(tpg, getu[ui](dom))) + k6p) & k8p:
+            while dd:
+                ui = dd & -dd
+                dd ^= ui
+                ui = ui.bit_length() - 1
+                if not (sum(map(tpg, dom[getu[ui]])) + k6p) & k8p:
                     continue
                 unit = units[ui]
                 seen = {}
@@ -355,7 +359,7 @@ def solve(n, givens, pairs, limit=1):
             pick = None
             top = -1
             for ui in range(nu):
-                low = ((sum(map(sqg, getu[ui](dom))) ^ k2) + k31) & k32 ^ k32
+                low = ((sum(map(sqg, dom[getu[ui]])) ^ k2) + k31) & k32 ^ k32
                 if not low:
                     continue
                 x = cvt.get(low)

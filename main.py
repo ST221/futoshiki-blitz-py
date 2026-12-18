@@ -1,6 +1,7 @@
 """Futoshiki solver: bitmask domains, start bounds from the transitive inequality
 order within each row and column, queue-driven propagation, hidden singles and
-naked pairs, weighted MRV search (weights grow on failures and wipe-outs, the
+naked pairs, weighted MRV search (weights grow on failures, wipe-outs and hidden-single
+conflicts, the
 bump growing 1% per conflict so recent ones count more; last conflict first) that branches on a row/column value with two places left when
 every open cell has three or more candidates (the heaviest such pair, fewer
 candidates first; a place that fails at once gains weight).
@@ -178,6 +179,14 @@ def solve(n, givens, pairs, limit=1):
                     twice |= once & d
                     once |= d
                 if once != full:
+                    # a value has no place left in this unit: share the bump
+                    # among the unit's open cells
+                    w = inc[0] / n
+                    for c in unit:
+                        d = dom[c]
+                        if d & (d - 1):
+                            wt[c] += w
+                    inc[0] *= 1.01
                     return False
                 u = once & ~twice
                 if u:
@@ -186,6 +195,8 @@ def solve(n, givens, pairs, limit=1):
                         x = d & u
                         if x and d != x:
                             if x & (x - 1):
+                                wt[c] += inc[0]
+                                inc[0] *= 1.01
                                 return False
                             dom[c] = x
                             queue.append(c)

@@ -170,13 +170,16 @@ def solve(n, givens, pairs, limit=1):
                                 inc[0] *= 1.01
                                 return False
                             dom[j] = f
-                            if f in two:
-                                pd |= ubit[j]
                             # Re-queue j only if it became a single or lost a
                             # bound one of its inequalities reads; otherwise
                             # only its row and column need a hidden-single scan.
-                            if (f & (f - 1) == 0 or (d == e & -e and up[j])
-                                    or (f < d and down[j])):
+                            g = f & (f - 1)
+                            if not g:
+                                queue.append(j)
+                                continue
+                            if not g & (g - 1):
+                                pd |= ubit[j]
+                            if (d == e & -e and up[j]) or (f < d and down[j]):
                                 queue.append(j)
                             else:
                                 dirty |= ubit[j]

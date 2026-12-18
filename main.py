@@ -1,5 +1,6 @@
 """Futoshiki solver: bitmask domains, start bounds from the transitive inequality
-order within each row and column, queue-driven propagation, hidden singles (a
+order within each row and column, givens cleared from their rows and columns in
+one batched pass at the root, queue-driven propagation, hidden singles (a
 row/column is scanned only when a table sum of per-value counters shows a value
 with zero or one place) and naked pairs (looked for only in rows/columns where a cell newly became
 two-valued, and only when a counter sum shows two equal two-value cells), weighted MRV search (weights grow on failures, wipe-outs and hidden-single
@@ -141,22 +142,40 @@ def solve(n, givens, pairs, limit=1):
             kg = max((g & r).bit_count(), (g & c).bit_count())
             kl = max((s & r).bit_count(), (s & c).bit_count())
             dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
-    queue = []
+    # Root, batched: each row's and column's given values are taken from its
+    # open cells in one pass, so the givens need no peer loop of their own.
+    fx = [0] * (2 * n)
+    gv = []
     for i, v in enumerate(givens):
         if v:
-            # a given always fits the bounds above in a solvable puzzle
-            dom[i] = 1 << (v - 1)
-            queue.append(i)
+            b = 1 << (v - 1)
+            r = i // n
+            c = n + i % n
+            if (fx[r] | fx[c]) & b:
+                return []
+            fx[r] |= b
+            fx[c] |= b
+            dom[i] = b
+            gv.append(i)
+    queue = []
+    if gv:
+        for i in range(nn):
+            if not givens[i]:
+                d = dom[i] & ~(fx[i // n] | fx[n + i % n])
+                if not d:
+                    return []
+                dom[i] = d
+                if not d & (d - 1):
+                    queue.append(i)
     for a, b in pairs:
         queue.append(a)
         queue.append(b)
 
-    def propagate(dom, queue, pd=0):
+    def propagate(dom, queue, pd=0, dirty=0):
         # Units (rows/columns) holding a cell that changed since their last
         # hidden-single scan; the others are known to be stable. pd: units with
         # a cell that became two-valued since the last naked-pair scan (only
         # there can a new pair appear; domains only shrink down the tree).
-        dirty = 0
         while True:
             while queue:
                 i = queue.pop()
@@ -387,7 +406,7 @@ def solve(n, givens, pairs, limit=1):
         lc[0] = best
         return False
 
-    if propagate(dom, queue, (1 << nu) - 1):
+    if propagate(dom, queue, (1 << nu) - 1, (1 << nu) - 1):
         search(dom)
     return sols
 

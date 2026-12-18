@@ -1,6 +1,7 @@
 """Futoshiki solver: bitmask domains, start bounds from the transitive inequality
 order within each row and column, queue-driven propagation, hidden singles and
-naked pairs, weighted MRV search (weights grow on failures, wipe-outs and hidden-single
+naked pairs (looked for only in rows/columns where a cell newly became
+two-valued), weighted MRV search (weights grow on failures, wipe-outs and hidden-single
 conflicts, the
 bump growing 1% per conflict so recent ones count more; last conflict first) that branches on a row/column value with two places left when
 every open cell has three or more candidates (the heaviest such pair, fewer
@@ -33,6 +34,7 @@ def geometry(n):
 
 
 _MASK = {}
+_TWO = {}
 
 
 def geomask(n):
@@ -53,6 +55,10 @@ def solve(n, givens, pairs, limit=1):
     full = (1 << n) - 1
     units, peers, ubit = geometry(n)
     nu = 2 * n
+    # the two-value masks of size n
+    two = _TWO.get(n)
+    if two is None:
+        two = _TWO[n] = frozenset((1 << x) | (1 << y) for x in range(n) for y in range(x))
     up = [[] for _ in range(nn)]    # cells that must be greater than i
     down = [[] for _ in range(nn)]  # cells that must be smaller than i
     for a, b in pairs:
@@ -104,9 +110,11 @@ def solve(n, givens, pairs, limit=1):
         queue.append(a)
         queue.append(b)
 
-    def propagate(dom, queue):
+    def propagate(dom, queue, pd=0):
         # Units (rows/columns) holding a cell that changed since their last
-        # hidden-single scan; the others are known to be stable.
+        # hidden-single scan; the others are known to be stable. pd: units with
+        # a cell that became two-valued since the last naked-pair scan (only
+        # there can a new pair appear; domains only shrink down the tree).
         dirty = 0
         while True:
             while queue:
@@ -124,6 +132,8 @@ def solve(n, givens, pairs, limit=1):
                                 inc[0] *= 1.01
                                 return False
                             dom[j] = f
+                            if f in two:
+                                pd |= ubit[j]
                             # Re-queue j only if it became a single or lost a
                             # bound one of its inequalities reads; otherwise
                             # only its row and column need a hidden-single scan.
@@ -144,6 +154,8 @@ def solve(n, givens, pairs, limit=1):
                                 inc[0] *= 1.01
                                 return False
                             dom[j] = f
+                            if f in two:
+                                pd |= ubit[j]
                             if f & (f - 1) == 0 or up[j]:
                                 queue.append(j)
                             else:
@@ -159,6 +171,8 @@ def solve(n, givens, pairs, limit=1):
                                 inc[0] *= 1.01
                                 return False
                             dom[j] = f
+                            if f in two:
+                                pd |= ubit[j]
                             if f & (f - 1) == 0 or down[j]:
                                 queue.append(j)
                             else:
@@ -202,17 +216,24 @@ def solve(n, givens, pairs, limit=1):
                             queue.append(c)
             if queue:
                 continue
-            # naked pairs: two cells of a changed unit left with the same two
-            # values take those values from the rest of the unit
+            # naked pairs: two cells of a unit left with the same two values
+            # take those values from the rest of the unit; only a unit where a
+            # cell became two-valued since the last scan can hold a new pair
+            if not pd:
+                return True
+            dd = pd
+            pd = 0
             for ui in range(nu):
                 if not dd >> ui & 1:
                     continue
                 unit = units[ui]
+                tw = [dom[c] for c in unit if dom[c] in two]
+                if len(tw) < 2 or len(tw) == len(set(tw)):
+                    continue
                 seen = {}
                 for c in unit:
                     d = dom[c]
-                    x = d & (d - 1)
-                    if x and not x & (x - 1):
+                    if d in two:
                         o = seen.get(d)
                         if o is None:
                             seen[d] = c
@@ -227,6 +248,8 @@ def solve(n, givens, pairs, limit=1):
                                         inc[0] *= 1.01
                                         return False
                                     dom[e] = f
+                                    if f in two:
+                                        pd |= ubit[e]
                                     queue.append(e)
             if not queue:
                 return True
@@ -322,7 +345,7 @@ def solve(n, givens, pairs, limit=1):
         lc[0] = best
         return False
 
-    if propagate(dom, queue):
+    if propagate(dom, queue, (1 << nu) - 1):
         search(dom)
     return sols
 

@@ -1,6 +1,7 @@
 """Futoshiki solver: bitmask domains, start bounds from the transitive inequality
-order within each row and column, queue-driven propagation, hidden singles and
-naked pairs (looked for only in rows/columns where a cell newly became
+order within each row and column, queue-driven propagation, hidden singles (a
+row/column is scanned only when a table sum of per-value counters shows a value
+with zero or one place) and naked pairs (looked for only in rows/columns where a cell newly became
 two-valued), weighted MRV search (weights grow on failures, wipe-outs and hidden-single
 conflicts, the
 bump growing 1% per conflict so recent ones count more; last conflict first) that branches on a row/column value with two places left when
@@ -13,6 +14,7 @@ and prints the grids.
 """
 import os
 import sys
+from _operator import itemgetter
 
 _GEOM = {}
 
@@ -33,6 +35,14 @@ def geometry(n):
     return g
 
 
+# _SP[n][d]: d's values spread into 6-bit counters, 1 per value of an open
+# cell, 2 for the value of a fixed cell (at most 16, even while a pass has
+# fixed cells whose peers are not cleared yet). Summing a unit's entries, a
+# counter of 0 is a value with no place, a counter of 1 a hidden single (one
+# open cell, no fixed one). _CV[n] maps the counters' marker bits back to
+# values, filled as they come up.
+_SP = {}
+_CV = {}
 _MASK = {}
 _TWO = {}
 
@@ -55,6 +65,18 @@ def solve(n, givens, pairs, limit=1):
     full = (1 << n) - 1
     units, peers, ubit = geometry(n)
     nu = 2 * n
+    hs = _SP.get(n)
+    if hs is None:
+        sp = [0] * (1 << n)
+        for d in range(1, 1 << n):
+            b = d & -d
+            sp[d] = sp[d ^ b] + (1 << 6 * (b.bit_length() - 1))
+        for v in range(n):
+            sp[1 << v] = 2 << 6 * v
+        # bit 5 of each counter after adding 30 (31): the count is at least 2 (1)
+        k32 = sum(32 << (6 * v) for v in range(n))
+        hs = _SP[n] = (sp.__getitem__, k32, k32 // 32 * 30, k32 // 32 * 31, {}, [itemgetter(*u) for u in units])
+    spg, k32, k30, k31, cvt, getu = hs
     # the two-value masks of size n
     two = _TWO.get(n)
     if two is None:
@@ -185,14 +207,12 @@ def solve(n, givens, pairs, limit=1):
             for ui in range(nu):
                 if not dd >> ui & 1:
                     continue
+                t = sum(map(spg, getu[ui](dom)))
+                low = (t + k30) & k32 ^ k32
+                if not low:
+                    continue
                 unit = units[ui]
-                once = 0
-                twice = 0
-                for c in unit:
-                    d = dom[c]
-                    twice |= once & d
-                    once |= d
-                if once != full:
+                if (t + k31) & k32 ^ k32:
                     # a value has no place left in this unit: share the bump
                     # among the unit's open cells
                     w = inc[0] / n
@@ -202,7 +222,9 @@ def solve(n, givens, pairs, limit=1):
                             wt[c] += w
                     inc[0] *= 1.01
                     return False
-                u = once & ~twice
+                u = cvt.get(low)
+                if u is None:
+                    u = cvt[low] = sum(1 << v for v in range(n) if low >> (6 * v + 5) & 1)
                 if u:
                     for c in unit:
                         d = dom[c]

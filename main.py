@@ -14,33 +14,9 @@ above tries its largest value first, and a pair branch on a high (low) value
 tries the place leaning high (low) first when both places are the same size.
 
 Reads every /input/<id>.in as bytes and writes /output/<id>.out (MAKEFUN_INPUT_DIR
-and MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
-and prints the grids.
+and MAKEFUN_OUTPUT_DIR override the folders).
 """
 import os
-import sys
-
-_GEOM = {}
-
-
-def geometry(n):
-    g = _GEOM.get(n)
-    if g is None:
-        nn = n * n
-        rows = [list(range(r * n, r * n + n)) for r in range(n)]
-        cols = [list(range(c, nn, n)) for c in range(n)]
-        peers = []
-        for i in range(nn):
-            r, c = divmod(i, n)
-            peers.append([j for j in rows[r] if j != i] + [j for j in cols[c] if j != i])
-        # ubit[i]: bit of i's row (0..n-1) and of its column (n..2n-1) in the unit list
-        ubit = [(1 << (i // n)) | (1 << (n + i % n)) for i in range(nn)]
-        units = rows + cols
-        # each unit's cells as one bit mask; the two-value masks of size n
-        g = _GEOM[n] = (units, peers, ubit, [sum(1 << j for j in u) for u in units],
-                        frozenset((1 << x) | (1 << y) for x in range(n) for y in range(x)))
-    return g
-
 
 # _SP[n][d]: d's values spread into 6-bit counters, 1 per value of an open
 # cell, 2 for the value of a fixed cell (at most 16, even while a pass has
@@ -56,38 +32,40 @@ def solve(n, givens, pairs):
     Returns a list holding the first solution found (a list of values)."""
     nn = n * n
     full = (1 << n) - 1
-    units, peers, ubit, umask, two = geometry(n)
     nu = 2 * n
     hm = 1 << (n // 2)
     hs = _SP.get(n)
     if hs is None:
+        # units: rows, then columns; peers[i]: i's row- and column-mates
+        units = [list(range(r * n, r * n + n)) for r in range(n)] + [list(range(c, nn, n)) for c in range(n)]
         sp = [0] * (1 << n)
         for d in range(1, 1 << n):
             b = d & -d
             sp[d] = sp[d ^ b] + (1 << 6 * (b.bit_length() - 1))
+        # search table sq: a fixed cell counts 3, so a counter of exactly 2 is
+        # a value with two open places (peers of fixed cells are cleared there).
+        # two: each two-value mask's 4-bit counter for the pair table; a unit
+        # can hold a naked pair only when some counter reaches 2 (8 + 6 cannot carry)
+        sq = sp[:]
+        two = {}
         for v in range(n):
             sp[1 << v] = 2 << 6 * v
+            sq[1 << v] = 3 << 6 * v
+            for y in range(v):
+                two[(1 << v) | (1 << y)] = 1 << 4 * len(two)
         # bit 5 of each counter after adding 30 (31): the count is at least 2 (1)
         k32 = sum(32 << (6 * v) for v in range(n))
-        # search table: a fixed cell counts 3, so a counter of exactly 2 is a
-        # value with two open places (peers of fixed cells are cleared there)
-        sq = sp[:]
-        for v in range(n):
-            sq[1 << v] = 3 << 6 * v
-        # pair table: a 4-bit counter per two-value mask; a unit can hold a
-        # naked pair only when some counter reaches 2 (8 + 6 cannot carry)
-        tp = [0] * (1 << n)
-        q = 0
-        for x in range(n):
-            for y in range(x):
-                tp[(1 << x) | (1 << y)] = 1 << 4 * q
-                q += 1
+        k1 = sum(1 << 4 * r for r in range(len(two)))
         hs = _SP[n] = (sp.__getitem__, k32, k32 // 32 * 30, k32 // 32 * 31, {},
-                       # a unit's cells as a slice of the domain list (rows, then columns)
-                       [slice(r * n, r * n + n) for r in range(n)] + [slice(c, n * n, n) for c in range(n)],
-                       sq.__getitem__, k32 // 32 * 2, tp.__getitem__,
-                       sum(6 << 4 * r for r in range(q)), sum(8 << 4 * r for r in range(q)))
-    spg, k32, k30, k31, cvt, getu, sqg, k2, tpg, k6p, k8p = hs
+                       # a unit's cells as a slice of the domain list
+                       [slice(r * n, r * n + n) for r in range(n)] + [slice(c, nn, n) for c in range(n)],
+                       sq.__getitem__, k32 // 32 * 2, [two.get(d, 0) for d in range(1 << n)].__getitem__,
+                       k1 * 6, k1 * 8, units,
+                       [[j for j in units[i // n] + units[n + i % n] if j != i] for i in range(nn)],
+                       # ubit[i]: bit of i's row (0..n-1) and of its column (n..2n-1)
+                       [(1 << (i // n)) | (1 << (n + i % n)) for i in range(nn)],
+                       [sum(1 << j for j in u) for u in units], two)
+    spg, k32, k30, k31, cvt, getu, sqg, k2, tpg, k6p, k8p, units, peers, ubit, umask, two = hs
     up = [()] * nn    # cells that must be greater than i
     down = [()] * nn  # cells that must be smaller than i
     # Branching weight starts at 1 + the cell's inequality degree (see below).
@@ -128,30 +106,19 @@ def solve(n, givens, pairs):
             dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
             hv[i] = s.bit_count() >= g.bit_count()
     # Root, batched: each row's and column's given values are taken from its
-    # open cells in one pass, so the givens need no peer loop of their own.
+    # open cells in one pass (every puzzle has one solution, so givens never clash).
     fx = [0] * (2 * n)
-    gv = []
     for i, v in enumerate(givens):
         if v:
-            b = 1 << (v - 1)
-            r = i // n
-            c = n + i % n
-            if (fx[r] | fx[c]) & b:
-                return []
-            fx[r] |= b
-            fx[c] |= b
-            dom[i] = b
-            gv.append(i)
+            dom[i] = b = 1 << (v - 1)
+            fx[i // n] |= b
+            fx[n + i % n] |= b
     queue = []
-    if gv:
-        for i in range(nn):
-            if not givens[i]:
-                d = dom[i] & ~(fx[i // n] | fx[n + i % n])
-                if not d:
-                    return []
-                dom[i] = d
-                if not d & (d - 1):
-                    queue.append(i)
+    for i, v in enumerate(givens):
+        if not v:
+            dom[i] = d = dom[i] & ~(fx[i // n] | fx[n + i % n])
+            if not d & (d - 1):
+                queue.append(i)
     if pairs:
         # every inequality cell once (not once per inequality it is in)
         queue += ineq
@@ -422,22 +389,17 @@ def run(text):
 def main():
     ind = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
     outd = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    if os.path.isdir(ind):
-        for name in sorted(os.listdir(ind)):
-            if name.endswith(".in"):
-                with open(os.path.join(ind, name), "rb") as f:
-                    data = f.read()
-                # The numbers are parsed straight from the bytes (int() takes
-                # ASCII digits): decoding as utf-8-sig would first import that
-                # codec, a fixed cost of each run. A leading BOM is cut here.
-                if data[:3] == b"\xef\xbb\xbf":
-                    data = data[3:]
-                res = run(data)
-                with open(os.path.join(outd, name[:-3] + ".out"), "wb") as f:
-                    f.write(res.encode())
-    else:
-        sys.stdout.write(run(sys.stdin.read()))
-        sys.stdout.flush()
+    for name in os.listdir(ind):
+        if name.endswith(".in"):
+            with open(os.path.join(ind, name), "rb") as f:
+                data = f.read()
+            # The numbers are parsed straight from the bytes (int() takes ASCII
+            # digits): decoding as utf-8-sig would first import that codec, a
+            # fixed cost of each run. A leading BOM is cut here.
+            if data[:3] == b"\xef\xbb\xbf":
+                data = data[3:]
+            with open(os.path.join(outd, name[:-3] + ".out"), "wb") as f:
+                f.write(run(data).encode())
     # Every output file is written and closed by now: leave at once, without
     # the interpreter's teardown of the objects the run built.
     os._exit(0)

@@ -10,8 +10,8 @@ every open cell has three or more candidates (the heaviest such pair, fewer
 candidates first; a place that fails at once gains weight; such values are found
 by the same counter sums, with a fixed cell counting 3).
 
-Reads every /input/<id>.in and writes /output/<id>.out (MAKEFUN_INPUT_DIR and
-MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
+Reads every /input/<id>.in as bytes and writes /output/<id>.out (MAKEFUN_INPUT_DIR
+and MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
 and prints the grids.
 """
 import os
@@ -411,9 +411,15 @@ def main():
         for name in sorted(os.listdir(ind)):
             if name.endswith(".in"):
                 with open(os.path.join(ind, name), "rb") as f:
-                    res = run(f.read().decode("utf-8-sig"))
-                with open(os.path.join(outd, name[:-3] + ".out"), "w") as f:
-                    f.write(res)
+                    data = f.read()
+                # The numbers are parsed straight from the bytes (int() takes
+                # ASCII digits): decoding as utf-8-sig would first import that
+                # codec, a fixed cost of each run. A leading BOM is cut here.
+                if data[:3] == b"\xef\xbb\xbf":
+                    data = data[3:]
+                res = run(data)
+                with open(os.path.join(outd, name[:-3] + ".out"), "wb") as f:
+                    f.write(res.encode())
     else:
         sys.stdout.write(run(sys.stdin.read()))
         sys.stdout.flush()

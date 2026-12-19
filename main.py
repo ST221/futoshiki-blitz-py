@@ -8,7 +8,10 @@ conflicts, the
 bump growing 1% per conflict so recent ones count more; last conflict first) that branches on a row/column value with two places left when
 every open cell has three or more candidates (the heaviest such pair, fewer
 candidates first; a place that fails at once gains weight; such values are found
-by the same counter sums, with a fixed cell counting 3).
+by the same counter sums, with a fixed cell counting 3). Value order follows
+the inequality chains: a cell with at least as many chain cells below it as
+above tries its largest value first, and a pair branch on a high (low) value
+tries the place leaning high (low) first when both places are the same size.
 
 Reads every /input/<id>.in as bytes and writes /output/<id>.out (MAKEFUN_INPUT_DIR
 and MAKEFUN_OUTPUT_DIR override the folders). With no input folder it reads stdin
@@ -55,6 +58,7 @@ def solve(n, givens, pairs):
     full = (1 << n) - 1
     units, peers, ubit, umask, two = geometry(n)
     nu = 2 * n
+    hm = 1 << (n // 2)
     hs = _SP.get(n)
     if hs is None:
         sp = [0] * (1 << n)
@@ -94,6 +98,9 @@ def solve(n, givens, pairs):
         wt[a] += 1.0
         wt[b] += 1.0
     dom = [full] * nn
+    # hv[i]: the cell sits above at least as many cells of its inequality
+    # chains as below, so its larger values are tried first.
+    hv = [False] * nn
     if pairs:
         # Transitive closure of "greater than". The row-mates (or column-mates)
         # known greater than a cell hold distinct values, so k of them cap the
@@ -119,6 +126,7 @@ def solve(n, givens, pairs):
             kg = max((g & r).bit_count(), (g & c).bit_count())
             kl = max((s & r).bit_count(), (s & c).bit_count())
             dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
+            hv[i] = s.bit_count() >= g.bit_count()
     # Root, batched: each row's and column's given values are taken from its
     # open cells in one pass, so the givens need no peer loop of their own.
     fx = [0] * (2 * n)
@@ -350,7 +358,13 @@ def solve(n, givens, pairs):
                     w = wt[a] + wt[b]
                     if w > top:
                         top = w
-                        if dom[a].bit_count() <= dom[b].bit_count():
+                        ka = dom[a].bit_count()
+                        kb = dom[b].bit_count()
+                        # equal sizes: a high value goes first to the place
+                        # that leans high, a low value to the one that leans low
+                        if ka == kb and hv[a] != hv[b] and hv[a] != (v > hm):
+                            ka += 1
+                        if ka <= kb:
                             pick = (a, b, v)
                         else:
                             pick = (b, a, v)
@@ -365,8 +379,9 @@ def solve(n, givens, pairs):
                     else:
                         fail(c)
                 return False
+        hi = hv[best]
         while d:
-            b = d & -d
+            b = 1 << (d.bit_length() - 1) if hi else d & -d
             d ^= b
             nd = dom[:]
             nd[best] = b

@@ -32,7 +32,10 @@ def geometry(n):
             peers.append([j for j in rows[r] if j != i] + [j for j in cols[c] if j != i])
         # ubit[i]: bit of i's row (0..n-1) and of its column (n..2n-1) in the unit list
         ubit = [(1 << (i // n)) | (1 << (n + i % n)) for i in range(nn)]
-        g = _GEOM[n] = (rows + cols, peers, ubit)
+        units = rows + cols
+        # each unit's cells as one bit mask; the two-value masks of size n
+        g = _GEOM[n] = (units, peers, ubit, [sum(1 << j for j in u) for u in units],
+                        frozenset((1 << x) | (1 << y) for x in range(n) for y in range(x)))
     return g
 
 
@@ -40,31 +43,17 @@ def geometry(n):
 # cell, 2 for the value of a fixed cell (at most 16, even while a pass has
 # fixed cells whose peers are not cleared yet). Summing a unit's entries, a
 # counter of 0 is a value with no place, a counter of 1 a hidden single (one
-# open cell, no fixed one). _CV[n] maps the counters' marker bits back to
-# values, filled as they come up.
+# open cell, no fixed one). A per-size dict in the table maps the counters'
+# marker bits back to values, filled as they come up.
 _SP = {}
-_CV = {}
-_MASK = {}
-_TWO = {}
 
 
-def geomask(n):
-    """Per cell: bit mask of its whole row and of its whole column."""
-    m = _MASK.get(n)
-    if m is None:
-        nn = n * n
-        rbits = [((1 << n) - 1) << (r * n) for r in range(n)]
-        cbits = [sum(1 << (r * n + c) for r in range(n)) for c in range(n)]
-        m = _MASK[n] = ([rbits[i // n] for i in range(nn)], [cbits[i % n] for i in range(nn)])
-    return m
-
-
-def solve(n, givens, pairs, limit=1):
+def solve(n, givens, pairs):
     """givens: list of nn ints (0 = empty); pairs: list of (a, b) cell ids with a < b.
-    Returns list of solutions (each a list of values), at most `limit`."""
+    Returns a list holding the first solution found (a list of values)."""
     nn = n * n
     full = (1 << n) - 1
-    units, peers, ubit = geometry(n)
+    units, peers, ubit, umask, two = geometry(n)
     nu = 2 * n
     hs = _SP.get(n)
     if hs is None:
@@ -95,10 +84,6 @@ def solve(n, givens, pairs, limit=1):
                        sq.__getitem__, k32 // 32 * 2, tp.__getitem__,
                        sum(6 << 4 * r for r in range(q)), sum(8 << 4 * r for r in range(q)))
     spg, k32, k30, k31, cvt, getu, sqg, k2, tpg, k6p, k8p = hs
-    # the two-value masks of size n
-    two = _TWO.get(n)
-    if two is None:
-        two = _TWO[n] = frozenset((1 << x) | (1 << y) for x in range(n) for y in range(x))
     up = [()] * nn    # cells that must be greater than i
     down = [()] * nn  # cells that must be smaller than i
     # Branching weight starts at 1 + the cell's inequality degree (see below).
@@ -113,34 +98,24 @@ def solve(n, givens, pairs, limit=1):
         # Transitive closure of "greater than". The row-mates (or column-mates)
         # known greater than a cell hold distinct values, so k of them cap the
         # cell at n - k; k smaller ones lift it to at least k + 1.
+        def reach(i, nxt, memo):
+            h = memo.get(i)
+            if h is None:
+                h = 0
+                for j in nxt[i]:
+                    h |= (1 << j) | reach(j, nxt, memo)
+                memo[i] = h
+            return h
+
         gt = {}
         lt = {}
 
-        def above(i):
-            h = gt.get(i)
-            if h is None:
-                h = 0
-                for j in up[i]:
-                    h |= (1 << j) | above(j)
-                gt[i] = h
-            return h
-
-        def below(i):
-            h = lt.get(i)
-            if h is None:
-                h = 0
-                for j in down[i]:
-                    h |= (1 << j) | below(j)
-                lt[i] = h
-            return h
-
-        rmask, cmask = geomask(n)
         ineq = {c for p in pairs for c in p}
         for i in ineq:
-            g = above(i)
-            s = below(i)
-            r = rmask[i]
-            c = cmask[i]
+            g = reach(i, up, gt)
+            s = reach(i, down, lt)
+            r = umask[i // n]
+            c = umask[n + i % n]
             kg = max((g & r).bit_count(), (g & c).bit_count())
             kl = max((s & r).bit_count(), (s & c).bit_count())
             dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
@@ -173,6 +148,10 @@ def solve(n, givens, pairs, limit=1):
         # every inequality cell once (not once per inequality it is in)
         queue += ineq
 
+    def values(low):
+        u = cvt[low] = sum(1 << v for v in range(n) if low >> (6 * v + 5) & 1)
+        return u
+
     def propagate(dom, queue, pd=0, dirty=0):
         # Units (rows/columns) holding a cell that changed since their last
         # hidden-single scan; the others are known to be stable. pd: units with
@@ -190,9 +169,7 @@ def solve(n, givens, pairs, limit=1):
                         if e & d:
                             f = e & nb
                             if not f:
-                                wt[j] += inc[0]
-                                inc[0] *= 1.01
-                                return False
+                                return fail(j)
                             dom[j] = f
                             # Re-queue j only if it became a single or lost a
                             # bound one of its inequalities reads; otherwise
@@ -215,9 +192,7 @@ def solve(n, givens, pairs, limit=1):
                         f = e & keep
                         if f != e:
                             if not f:
-                                wt[j] += inc[0]
-                                inc[0] *= 1.01
-                                return False
+                                return fail(j)
                             dom[j] = f
                             if f in two:
                                 pd |= ubit[j]
@@ -232,9 +207,7 @@ def solve(n, givens, pairs, limit=1):
                         f = e & keep
                         if f != e:
                             if not f:
-                                wt[j] += inc[0]
-                                inc[0] *= 1.01
-                                return False
+                                return fail(j)
                             dom[j] = f
                             if f in two:
                                 pd |= ubit[j]
@@ -266,18 +239,14 @@ def solve(n, givens, pairs, limit=1):
                             wt[c] += w
                     inc[0] *= 1.01
                     return False
-                u = cvt.get(low)
-                if u is None:
-                    u = cvt[low] = sum(1 << v for v in range(n) if low >> (6 * v + 5) & 1)
+                u = cvt.get(low) or values(low)
                 if u:
                     for c in unit:
                         d = dom[c]
                         x = d & u
                         if x and d != x:
                             if x & (x - 1):
-                                wt[c] += inc[0]
-                                inc[0] *= 1.01
-                                return False
+                                return fail(c)
                             dom[c] = x
                             queue.append(c)
             if queue:
@@ -310,9 +279,7 @@ def solve(n, givens, pairs, limit=1):
                                 if f & d and e != c and e != o:
                                     f &= nb
                                     if not f:
-                                        wt[e] += inc[0]
-                                        inc[0] *= 1.01
-                                        return False
+                                        return fail(e)
                                     dom[e] = f
                                     if f in two:
                                         pd |= ubit[e]
@@ -327,6 +294,11 @@ def solve(n, givens, pairs, limit=1):
     # grows 1% per conflict, so recent conflicts count more (an aging scheme);
     # weights are scaled down together before the floats get large.
     inc = [1.0]
+
+    def fail(c):
+        wt[c] += inc[0]
+        inc[0] *= 1.01
+        return False
     # Last conflict: the cell whose every value failed is branched on first again
     # after backtracking, while it is still open.
     lc = [-1]
@@ -349,7 +321,7 @@ def solve(n, givens, pairs, limit=1):
                         best = i
         if best < 0:
             sols.append([d.bit_length() for d in dom])
-            return len(sols) >= limit
+            return True
         d = dom[best]
         if d.bit_count() > 2:
             # A row or column value with only two places left: branch on those
@@ -362,9 +334,7 @@ def solve(n, givens, pairs, limit=1):
                 low = ((sum(map(sqg, dom[getu[ui]])) ^ k2) + k31) & k32 ^ k32
                 if not low:
                     continue
-                x = cvt.get(low)
-                if x is None:
-                    x = cvt[low] = sum(1 << v for v in range(n) if low >> (6 * v + 5) & 1)
+                x = cvt.get(low) or values(low)
                 unit = units[ui]
                 while x:
                     v = x & -x
@@ -393,8 +363,7 @@ def solve(n, givens, pairs, limit=1):
                         if search(nd):
                             return True
                     else:
-                        wt[c] += inc[0]
-                        inc[0] *= 1.01
+                        fail(c)
                 return False
         while d:
             b = d & -d
@@ -405,8 +374,7 @@ def solve(n, givens, pairs, limit=1):
                 if search(nd):
                     return True
             else:
-                wt[best] += inc[0]
-                inc[0] *= 1.01
+                fail(best)
         lc[0] = best
         return False
 

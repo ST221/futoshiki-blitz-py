@@ -448,6 +448,10 @@ def main():
                     f.write(res)
     else:
         sys.stdout.write(run(sys.stdin.read()))
+        sys.stdout.flush()
+    # Every output file is written and closed by now: leave at once, without
+    # the interpreter's teardown of the objects the run built.
+    os._exit(0)
 
 
 if __name__ == "__main__":

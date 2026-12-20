@@ -12,18 +12,41 @@ by the same counter sums, with a fixed cell counting 3). Value order follows
 the inequality chains: a cell with at least as many chain cells below it as
 above tries its largest value first, and a pair branch on a high (low) value
 tries the place leaning high (low) first when both places are the same size.
+The value tables (counter spreads, pair counters, marker decoder) are built
+once per run and shared by every puzzle size; only the geometry is per size.
 
 Reads every /input/<id>.in as bytes and writes /output/<id>.out (MAKEFUN_INPUT_DIR
 and MAKEFUN_OUTPUT_DIR override the folders).
 """
 import os
 
-# _SP[n][d]: d's values spread into 6-bit counters, 1 per value of an open
-# cell, 2 for the value of a fixed cell (at most 16, even while a pass has
-# fixed cells whose peers are not cleared yet). Summing a unit's entries, a
-# counter of 0 is a value with no place, a counter of 1 a hidden single (one
-# open cell, no fixed one). A per-size dict in the table maps the counters'
-# marker bits back to values, filled as they come up.
+# Value tables, built once per run and shared by every size (a size n reads
+# only the entries of masks below 1 << n, which are the same for all sizes):
+# _S[d] spreads d's values into 6-bit counters, 1 per value of an open cell, 2
+# for the value of a fixed cell (at most 16, even while a pass has fixed cells
+# whose peers are not cleared yet). Summing a unit's entries, a counter of 0 is
+# a value with no place, a counter of 1 a hidden single (one open cell, no
+# fixed one). Search table _Q: a fixed cell counts 3, so a counter of exactly
+# 2 is a value with two open places (peers of fixed cells are cleared there).
+# _T: each two-value mask's 4-bit counter for the pair table (_P); a unit can
+# hold a naked pair only when some counter reaches 2 (8 + 6 cannot carry).
+# The last entry, a dict, maps the counters' marker bits back to values,
+# filled as they come up.
+_S = [0]
+for _v in range(8):
+    _S += [_x + (1 << 6 * _v) for _x in _S]
+_Q = _S[:]
+_T = {}
+for _v in range(8):
+    _S[1 << _v] = 2 << 6 * _v
+    _Q[1 << _v] = 3 << 6 * _v
+    for _y in range(_v):
+        _T[(1 << _v) | (1 << _y)] = 1 << 4 * len(_T)
+_P = [0] * 256
+for _v in _T:
+    _P[_v] = _T[_v]
+_VT = _S.__getitem__, _Q.__getitem__, _P.__getitem__, _T, {}
+# per-size geometry and counter constants
 _SP = {}
 
 
@@ -38,34 +61,19 @@ def solve(n, givens, pairs):
     if hs is None:
         # units: rows, then columns; peers[i]: i's row- and column-mates
         units = [list(range(r * n, r * n + n)) for r in range(n)] + [list(range(c, nn, n)) for c in range(n)]
-        sp = [0] * (1 << n)
-        for d in range(1, 1 << n):
-            b = d & -d
-            sp[d] = sp[d ^ b] + (1 << 6 * (b.bit_length() - 1))
-        # search table sq: a fixed cell counts 3, so a counter of exactly 2 is
-        # a value with two open places (peers of fixed cells are cleared there).
-        # two: each two-value mask's 4-bit counter for the pair table; a unit
-        # can hold a naked pair only when some counter reaches 2 (8 + 6 cannot carry)
-        sq = sp[:]
-        two = {}
-        for v in range(n):
-            sp[1 << v] = 2 << 6 * v
-            sq[1 << v] = 3 << 6 * v
-            for y in range(v):
-                two[(1 << v) | (1 << y)] = 1 << 4 * len(two)
         # bit 5 of each counter after adding 30 (31): the count is at least 2 (1)
         k32 = sum(32 << (6 * v) for v in range(n))
-        k1 = sum(1 << 4 * r for r in range(len(two)))
-        hs = _SP[n] = (sp.__getitem__, k32, k32 // 32 * 30, k32 // 32 * 31, {},
+        k1 = sum(1 << 4 * r for r in range(n * (n - 1) // 2))
+        hs = _SP[n] = (k32, k32 // 32 * 30, k32 // 32 * 31,
                        # a unit's cells as a slice of the domain list
                        [slice(r * n, r * n + n) for r in range(n)] + [slice(c, nn, n) for c in range(n)],
-                       sq.__getitem__, k32 // 32 * 2, [two.get(d, 0) for d in range(1 << n)].__getitem__,
-                       k1 * 6, k1 * 8, units,
+                       k32 // 32 * 2, k1 * 6, k1 * 8, units,
                        [[j for j in units[i // n] + units[n + i % n] if j != i] for i in range(nn)],
                        # ubit[i]: bit of i's row (0..n-1) and of its column (n..2n-1)
                        [(1 << (i // n)) | (1 << (n + i % n)) for i in range(nn)],
-                       [sum(1 << j for j in u) for u in units], two)
-    spg, k32, k30, k31, cvt, getu, sqg, k2, tpg, k6p, k8p, units, peers, ubit, umask, two = hs
+                       [sum(1 << j for j in u) for u in units])
+    k32, k30, k31, getu, k2, k6p, k8p, units, peers, ubit, umask = hs
+    spg, sqg, tpg, two, cvt = _VT
     up = [()] * nn    # cells that must be greater than i
     down = [()] * nn  # cells that must be smaller than i
     # Branching weight starts at 1 + the cell's inequality degree (see below).
@@ -79,32 +87,31 @@ def solve(n, givens, pairs):
     # hv[i]: the cell sits above at least as many cells of its inequality
     # chains as below, so its larger values are tried first.
     hv = [False] * nn
-    if pairs:
-        # Transitive closure of "greater than". The row-mates (or column-mates)
-        # known greater than a cell hold distinct values, so k of them cap the
-        # cell at n - k; k smaller ones lift it to at least k + 1.
-        def reach(i, nxt, memo):
-            h = memo.get(i)
-            if h is None:
-                h = 0
-                for j in nxt[i]:
-                    h |= (1 << j) | reach(j, nxt, memo)
-                memo[i] = h
-            return h
+    # Transitive closure of "greater than". The row-mates (or column-mates)
+    # known greater than a cell hold distinct values, so k of them cap the
+    # cell at n - k; k smaller ones lift it to at least k + 1.
+    def reach(i, nxt, memo):
+        h = memo.get(i)
+        if h is None:
+            h = 0
+            for j in nxt[i]:
+                h |= (1 << j) | reach(j, nxt, memo)
+            memo[i] = h
+        return h
 
-        gt = {}
-        lt = {}
+    gt = {}
+    lt = {}
 
-        ineq = {c for p in pairs for c in p}
-        for i in ineq:
-            g = reach(i, up, gt)
-            s = reach(i, down, lt)
-            r = umask[i // n]
-            c = umask[n + i % n]
-            kg = max((g & r).bit_count(), (g & c).bit_count())
-            kl = max((s & r).bit_count(), (s & c).bit_count())
-            dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
-            hv[i] = s.bit_count() >= g.bit_count()
+    ineq = {c for p in pairs for c in p}
+    for i in ineq:
+        g = reach(i, up, gt)
+        s = reach(i, down, lt)
+        r = umask[i // n]
+        c = umask[n + i % n]
+        kg = max((g & r).bit_count(), (g & c).bit_count())
+        kl = max((s & r).bit_count(), (s & c).bit_count())
+        dom[i] = ((1 << (n - kg)) - 1) & ~((1 << kl) - 1)
+        hv[i] = s.bit_count() >= g.bit_count()
     # Root, batched: each row's and column's given values are taken from its
     # open cells in one pass (every puzzle has one solution, so givens never clash).
     fx = [0] * (2 * n)
@@ -119,9 +126,8 @@ def solve(n, givens, pairs):
             dom[i] = d = dom[i] & ~(fx[i // n] | fx[n + i % n])
             if not d & (d - 1):
                 queue.append(i)
-    if pairs:
-        # every inequality cell once (not once per inequality it is in)
-        queue += ineq
+    # every inequality cell once (not once per inequality it is in)
+    queue += ineq
 
     def values(low):
         u = cvt[low] = sum(1 << v for v in range(n) if low >> (6 * v + 5) & 1)
@@ -371,35 +377,27 @@ def run(text):
     p = 1
     for _ in range(w[0]):
         n = w[p]
-        k = w[p + 1]
-        p += 2
-        givens = w[p:p + n * n]
-        p += n * n
-        q = p + 4 * k
-        # each inequality is r1 c1 r2 c2; read all four columns by strided slices
-        pairs = [(r1 * n + c1, r2 * n + c2)
-                 for r1, c1, r2, c2 in zip(w[p:q:4], w[p + 1:q:4], w[p + 2:q:4], w[p + 3:q:4])]
-        p = q
-        sol = solve(n, givens, pairs)[0]
-        for r in range(0, n * n, n):
-            out.append(" ".join(map(str, sol[r:r + n])))
+        q = p + 2 + n * n
+        r = q + 4 * w[p + 1]
+        # each inequality is r1 c1 r2 c2: four at a time off one iterator
+        sol = solve(n, w[p + 2:q], [(a * n + b, c * n + d) for a, b, c, d in zip(*[iter(w[q:r])] * 4)])[0]
+        p = r
+        out += [" ".join(map(str, sol[i:i + n])) for i in range(0, n * n, n)]
     return "\n".join(out) + "\n"
 
 
 def main():
-    ind = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
-    outd = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    ind = os.environ.get("MAKEFUN_INPUT_DIR", "/input") + "/"
+    outd = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output") + "/"
     for name in os.listdir(ind):
         if name.endswith(".in"):
-            with open(os.path.join(ind, name), "rb") as f:
+            with open(ind + name, "rb") as f:
                 data = f.read()
             # The numbers are parsed straight from the bytes (int() takes ASCII
             # digits): decoding as utf-8-sig would first import that codec, a
             # fixed cost of each run. A leading BOM is cut here.
-            if data[:3] == b"\xef\xbb\xbf":
-                data = data[3:]
-            with open(os.path.join(outd, name[:-3] + ".out"), "wb") as f:
-                f.write(run(data).encode())
+            with open(outd + name[:-3] + ".out", "wb") as f:
+                f.write(run(data.removeprefix(b"\xef\xbb\xbf")).encode())
     # Every output file is written and closed by now: leave at once, without
     # the interpreter's teardown of the objects the run built.
     os._exit(0)

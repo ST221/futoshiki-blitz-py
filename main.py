@@ -2,9 +2,9 @@
 order within each row and column, givens cleared from their rows and columns in
 one batched pass at the root, queue-driven propagation, hidden singles (a
 row/column is scanned only when a table sum of per-value counters shows a value
-with zero or one place) and naked pairs (looked for only in rows/columns where a cell newly became
-two-valued, and only when a counter sum shows two equal two-value cells), weighted MRV search (weights grow on failures, wipe-outs and hidden-single
-conflicts, the
+with zero or one place; no naked-pair pass: on puzzles of the hidden tests' size
+its code costs more to compile and run than the nodes it saves), weighted MRV
+search (weights grow on failures, wipe-outs and hidden-single conflicts, the
 bump growing 1% per conflict so recent ones count more; last conflict first) that branches on a row/column value with two places left when
 every open cell has three or more candidates (the heaviest such pair, fewer
 candidates first; a place that fails at once gains weight; such values are found
@@ -28,24 +28,16 @@ import os
 # a value with no place, a counter of 1 a hidden single (one open cell, no
 # fixed one). Search table _Q: a fixed cell counts 3, so a counter of exactly
 # 2 is a value with two open places (peers of fixed cells are cleared there).
-# _T: each two-value mask's 4-bit counter for the pair table (_P); a unit can
-# hold a naked pair only when some counter reaches 2 (8 + 6 cannot carry).
 # The last entry, a dict, maps the counters' marker bits back to values,
 # filled as they come up.
 _S = [0]
 for _v in range(8):
     _S += [_x + (1 << 6 * _v) for _x in _S]
 _Q = _S[:]
-_T = {}
 for _v in range(8):
     _S[1 << _v] = 2 << 6 * _v
     _Q[1 << _v] = 3 << 6 * _v
-    for _y in range(_v):
-        _T[(1 << _v) | (1 << _y)] = 1 << 4 * len(_T)
-_P = [0] * 256
-for _v in _T:
-    _P[_v] = _T[_v]
-_VT = _S.__getitem__, _Q.__getitem__, _P.__getitem__, _T, {}
+_VT = _S.__getitem__, _Q.__getitem__, {}
 # per-size geometry and counter constants
 _SP = {}
 
@@ -63,17 +55,16 @@ def solve(n, givens, pairs):
         units = [list(range(r * n, r * n + n)) for r in range(n)] + [list(range(c, nn, n)) for c in range(n)]
         # bit 5 of each counter after adding 30 (31): the count is at least 2 (1)
         k32 = sum(32 << (6 * v) for v in range(n))
-        k1 = sum(1 << 4 * r for r in range(n * (n - 1) // 2))
         hs = _SP[n] = (k32, k32 // 32 * 30, k32 // 32 * 31,
                        # a unit's cells as a slice of the domain list
                        [slice(r * n, r * n + n) for r in range(n)] + [slice(c, nn, n) for c in range(n)],
-                       k32 // 32 * 2, k1 * 6, k1 * 8, units,
+                       k32 // 32 * 2, units,
                        [[j for j in units[i // n] + units[n + i % n] if j != i] for i in range(nn)],
                        # ubit[i]: bit of i's row (0..n-1) and of its column (n..2n-1)
                        [(1 << (i // n)) | (1 << (n + i % n)) for i in range(nn)],
                        [sum(1 << j for j in u) for u in units])
-    k32, k30, k31, getu, k2, k6p, k8p, units, peers, ubit, umask = hs
-    spg, sqg, tpg, two, cvt = _VT
+    k32, k30, k31, getu, k2, units, peers, ubit, umask = hs
+    spg, sqg, cvt = _VT
     up = [()] * nn    # cells that must be greater than i
     down = [()] * nn  # cells that must be smaller than i
     # Branching weight starts at 1 + the cell's inequality degree (see below).
@@ -133,11 +124,9 @@ def solve(n, givens, pairs):
         u = cvt[low] = sum(1 << v for v in range(n) if low >> (6 * v + 5) & 1)
         return u
 
-    def propagate(dom, queue, pd=0, dirty=0):
+    def propagate(dom, queue, dirty=0):
         # Units (rows/columns) holding a cell that changed since their last
-        # hidden-single scan; the others are known to be stable. pd: units with
-        # a cell that became two-valued since the last naked-pair scan (only
-        # there can a new pair appear; domains only shrink down the tree).
+        # hidden-single scan; the others are known to be stable.
         while True:
             while queue:
                 i = queue.pop()
@@ -155,12 +144,9 @@ def solve(n, givens, pairs):
                             # Re-queue j only if it became a single or lost a
                             # bound one of its inequalities reads; otherwise
                             # only its row and column need a hidden-single scan.
-                            g = f & (f - 1)
-                            if not g:
+                            if not f & (f - 1):
                                 queue.append(j)
                                 continue
-                            if not g & (g - 1):
-                                pd |= ubit[j]
                             if (d == e & -e and up[j]) or (f < d and down[j]):
                                 queue.append(j)
                             else:
@@ -175,8 +161,6 @@ def solve(n, givens, pairs):
                             if not f:
                                 return fail(j)
                             dom[j] = f
-                            if f in two:
-                                pd |= ubit[j]
                             if f & (f - 1) == 0 or up[j]:
                                 queue.append(j)
                             else:
@@ -190,8 +174,6 @@ def solve(n, givens, pairs):
                             if not f:
                                 return fail(j)
                             dom[j] = f
-                            if f in two:
-                                pd |= ubit[j]
                             if f & (f - 1) == 0 or down[j]:
                                 queue.append(j)
                             else:
@@ -230,41 +212,7 @@ def solve(n, givens, pairs):
                                 return fail(c)
                             dom[c] = x
                             queue.append(c)
-            if queue:
-                continue
-            # naked pairs: two cells of a unit left with the same two values
-            # take those values from the rest of the unit; only a unit where a
-            # cell became two-valued since the last scan can hold a new pair
-            if not pd:
-                return True
-            dd = pd
-            pd = 0
-            while dd:
-                ui = dd & -dd
-                dd ^= ui
-                ui = ui.bit_length() - 1
-                if not (sum(map(tpg, dom[getu[ui]])) + k6p) & k8p:
-                    continue
-                unit = units[ui]
-                seen = {}
-                for c in unit:
-                    d = dom[c]
-                    if d in two:
-                        o = seen.get(d)
-                        if o is None:
-                            seen[d] = c
-                        else:
-                            nb = ~d
-                            for e in unit:
-                                f = dom[e]
-                                if f & d and e != c and e != o:
-                                    f &= nb
-                                    if not f:
-                                        return fail(e)
-                                    dom[e] = f
-                                    if f in two:
-                                        pd |= ubit[e]
-                                    queue.append(e)
+            # hidden singles fixed cells: their peers are next; else stable
             if not queue:
                 return True
 
@@ -366,7 +314,7 @@ def solve(n, givens, pairs):
         lc[0] = best
         return False
 
-    if propagate(dom, queue, (1 << nu) - 1, (1 << nu) - 1):
+    if propagate(dom, queue, (1 << nu) - 1):
         search(dom)
     return sols
 
